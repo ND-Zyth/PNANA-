@@ -1,0 +1,223 @@
+#!/bin/bash
+
+# 自动安装 Tree-sitter 语言库的脚本
+# 由 CMake 自动生成
+
+set -e  # 遇到错误立即退出
+
+# 颜色定义
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
+
+# 打印带颜色的消息
+print_info() {
+    echo -e "${BLUE}[INFO]${NC} $1"
+}
+
+print_success() {
+    echo -e "${GREEN}[SUCCESS]${NC} $1"
+}
+
+print_warning() {
+    echo -e "${YELLOW}[WARNING]${NC} $1"
+}
+
+print_error() {
+    echo -e "${RED}[ERROR]${NC} $1"
+}
+
+# 项目根目录
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+BUILD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+print_info "开始自动安装 Tree-sitter 语言库..."
+
+# 检查是否已安装必要的工具
+if ! command -v git &> /dev/null; then
+    print_error "Git is not installed. Please install Git first."
+    exit 1
+fi
+
+if ! command -v make &> /dev/null; then
+    print_error "Make is not installed. Please install build tools first."
+    exit 1
+fi
+
+if ! command -v gcc &> /dev/null && ! command -v clang &> /dev/null; then
+    print_error "C compiler is not installed. Please install gcc or clang first."
+    exit 1
+fi
+
+# 创建临时目录
+TEMP_DIR="${BUILD_DIR}/temp_tree_sitter_build"
+mkdir -p "${TEMP_DIR}"
+cd "${TEMP_DIR}"
+
+# 支持的语言列表
+LANGUAGES=(
+    "cpp"
+    "c"
+    "python"
+    "javascript"
+    "typescript"
+    "json"
+    "markdown"
+    "bash"
+    "rust"
+    "go"
+    "java"
+    "cmake"
+    "tcl"
+    "fortran"
+    "haskell"
+    "lua"
+    "html"
+    "css"
+    "php"
+    "ruby"
+    "sql"
+    "yaml"
+    "toml"
+)
+
+# 安装单个语言库的函数
+install_language() {
+    local lang=$1
+    local repo_name="tree-sitter-$lang"
+    
+    print_info "正在安装 Tree-sitter $lang 语言库..."
+    
+    # 处理语言依赖关系
+    case $lang in
+        "markdown")
+            # markdown 依赖 html
+            if ! check_library_exists "html"; then
+                print_info "  markdown 依赖于 html，先安装 html"
+                install_language "html"
+            fi
+            ;;
+        "javascript")
+            # javascript 可能依赖于 other languages (none for now)
+            ;;
+        "typescript")
+            # typescript 依赖于 javascript
+            if ! check_library_exists "javascript"; then
+                print_info "  typescript 依赖于 javascript，先安装 javascript"
+                install_language "javascript"
+            fi
+            ;;
+        "tsx")
+            # tsx 依赖于 typescript 和 javascript
+            if ! check_library_exists "javascript"; then
+                print_info "  tsx 依赖于 javascript，先安装 javascript"
+                install_language "javascript"
+            fi
+            if ! check_library_exists "typescript"; then
+                print_info "  tsx 依赖于 typescript，先安装 typescript"
+                install_language "typescript"
+            fi
+            ;;
+        "html"|"css"|"json")
+            # 这些是基础语言，无依赖
+            ;;
+        *)
+            # 其他语言暂无特殊依赖
+            ;;
+    esac
+    
+    if [ -d "$repo_name" ]; then
+        print_info "  目录 $repo_name 已存在，跳过下载"
+    else
+        # 克隆仓库
+        git clone --depth 1 "https://github.com/tree-sitter/$repo_name.git"
+    fi
+    
+    cd "$repo_name"
+    
+    # 尝试使用 CMake 构建
+    if [ -f "CMakeLists.txt" ]; then
+        if [ ! -d "build" ]; then
+            mkdir build
+        fi
+        cd build
+        cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+        make -j$(nproc 2>/dev/null || echo 4)
+        
+        # 复制库文件到系统目录
+        sudo cp libtree-sitter-*.so /usr/local/lib/ 2>/dev/null || true
+        sudo cp libtree-sitter-*.a /usr/local/lib/ 2>/dev/null || true
+        sudo cp libtree-sitter-*.dylib /usr/local/lib/ 2>/dev/null || true
+        
+        cd ..
+    elif [ -f "binding.gyp" ]; then
+        # 尝试使用 node-gyp 构建
+        if command -v node-gyp &> /dev/null; then
+            node-gyp configure build
+        elif command -v python3 &> /dev/null; then
+            python3 setup.py build
+        fi
+    elif [ -f "grammar.js" ] || [ -f "src/parser.c" ]; then
+        # 尝试使用 tree-sitter CLI 工具
+        if command -v tree-sitter &> /dev/null; then
+            tree-sitter generate
+            gcc -O3 -shared -fPIC -I./src src/parser.c -o libtree-sitter-$lang.so
+            sudo cp libtree-sitter-$lang.so /usr/local/lib/ 2>/dev/null || true
+        else
+            print_warning "  tree-sitter CLI 工具未安装，跳过 $lang"
+            cd ..
+            return
+        fi
+    else
+        print_warning "  无法构建 $lang 语言库，缺少构建文件"
+        cd ..
+        return
+    fi
+    
+    print_success "  Tree-sitter $lang 语言库安装完成"
+    cd ..
+}
+
+# 检查库是否存在的函数
+check_library_exists() {
+    local lang=$1
+    local lib_name="tree-sitter-$lang"
+    
+    # 检查库是否已存在
+    if ldconfig -p | grep -q "$lib_name"; then
+        return 0
+    else
+        return 1
+    fi
+}
+
+# 检查并安装缺失的语言库
+for lang in "${LANGUAGES[@]}"; do
+    print_info "检查 Tree-sitter $lang 语言库..."
+    
+    # 检查库是否已存在
+    if check_library_exists "$lang"; then
+        print_info "  Tree-sitter $lang 语言库已存在，跳过"
+    else
+        print_warning "  Tree-sitter $lang 语言库未找到，开始安装"
+        install_language "$lang"
+    fi
+done
+
+# 更新库缓存
+if command -v ldconfig &> /dev/null; then
+    sudo ldconfig
+    print_info "库缓存已更新"
+fi
+
+# 清理临时目录
+cd "${PROJECT_ROOT}"
+rm -rf "${TEMP_DIR}"
+
+print_success "Tree-sitter 语言库自动安装完成！"
+
+# 提示用户重新运行 CMake 配置
+print_info "请重新运行 CMake 配置以使用新安装的库："
+print_info "  rm -rf build && mkdir build && cd build && cmake .."
